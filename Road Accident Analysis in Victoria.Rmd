@@ -1,0 +1,231 @@
+---
+title: "Road Accident Analysis in Victoria"
+output: html_notebook
+---
+
+```{r}
+library(tidyverse)
+
+accident_df <- read_csv("accident.csv")
+node_df <- read_csv("node.csv")
+person_df <- read_csv("person.csv")
+
+glimpse(accident_df)
+glimpse(node_df)
+glimpse(person_df)
+
+full_df <- accident_df %>%
+  left_join(node_df, by = "ACCIDENT_NO")
+
+full_df <- full_df %>%
+  left_join(person_df, by = "ACCIDENT_NO")
+
+
+summary(full_df)
+view(full_df)
+```
+
+```{r}
+# Check similarity between Node_ID.x and NODE_ID.y -> remove the y column
+table(full_df$NODE_ID.x == full_df$NODE_ID.y, useNA = "always")
+
+# Check similarity between LGA_NAME and LGA_NAME ALL -> remove the lga name all column, basically is lga name but in full form and different name for moreland (Moreland = Merri-Bek)
+table(full_df$LGA_NAME == full_df$`LGA NAME ALL`, useNA = "always")
+
+diff_rows <- full_df %>%
+  filter(`LGA_NAME` != `LGA NAME ALL` | is.na(`LGA_NAME`) | is.na(`LGA NAME ALL`)) %>%
+  select(`LGA_NAME`, `LGA NAME ALL`)
+head(diff_rows, 20)
+
+#remove unnecessary columns
+full_df <- full_df %>%
+  select(-NODE_ID.y, -`LGA NAME ALL`, -PERSON_ID, -VEHICLE_ID)
+
+# Check missing values
+missing_summary <- colMeans(is.na(full_df)) %>% sort(decreasing = TRUE)
+missing_summary
+full_df <- full_df %>%
+  mutate(
+    AMG_X = replace_na(AMG_X, median(AMG_X, na.rm=TRUE)),
+    LATITUDE = replace_na(LATITUDE, median(LATITUDE, na.rm=TRUE)),
+    LONGITUDE = replace_na(LONGITUDE, median(LONGITUDE, na.rm=TRUE)),
+    POSTCODE_CRASH = replace_na(POSTCODE_CRASH, median(POSTCODE_CRASH, na.rm=TRUE)),
+    HELMET_BELT_WORN = replace_na(HELMET_BELT_WORN, median(HELMET_BELT_WORN, na.rm=TRUE)),
+    EJECTED_CODE = replace_na(EJECTED_CODE, median(EJECTED_CODE, na.rm=TRUE)),
+    SEX = replace_na(SEX, "Unknown"),
+    LICENCE_STATE = replace_na(LICENCE_STATE, "Unknown"),
+    TAKEN_HOSPITAL = replace_na(TAKEN_HOSPITAL, "Unknown"),
+    DEG_URBAN_NAME = replace_na(DEG_URBAN_NAME, "Unknown"),
+    RMA = replace_na(RMA, "Unknown"),
+    SEATING_POSITION = replace_na(SEATING_POSITION, "Unknown")
+  )
+
+full_df <- full_df %>% filter(NODE_ID.x > 0)
+full_df$SPEED_ZONE <- as.numeric(full_df$SPEED_ZONE)
+full_df$SPEED_ZONE[is.na(full_df$SPEED_ZONE)] <- median(full_df$SPEED_ZONE, na.rm=TRUE)
+
+full_df <- full_df %>% rename(
+  NODE_ID = NODE_ID.x,
+  WEEKDAY = DAY_WEEK_DESC,
+  ACC_TYPE = ACCIDENT_TYPE_DESC,
+  ROAD_USER = ROAD_USER_TYPE_DESC,
+  URBAN_AREA = DEG_URBAN_NAME,
+  ACC_DATE = ACCIDENT_DATE,
+  ACC_TIME = ACCIDENT_TIME
+)
+
+summary(full_df)
+view(full_df)
+```
+
+```{r}
+accidents_by_suburb <- full_df %>%
+  group_by(LGA_NAME) %>%
+  summarise(Total_Accidents = n()) %>%
+  arrange(desc(Total_Accidents))
+
+top_suburbs <- head(accidents_by_suburb, 10)
+print(top_suburbs)
+
+library(ggplot2)
+
+ggplot(top_suburbs, aes(x = reorder(LGA_NAME, Total_Accidents), y = Total_Accidents)) +
+  geom_bar(stat = "identity", fill = "blue") +
+  coord_flip() +
+  labs(title = "Top 10 Suburbs by Number of Accidents",
+       x = "Suburb",
+       y = "Total Accidents") +
+  theme_minimal()
+
+top_suburb_accidents <- full_df %>%
+  filter(LGA_NAME %in% top_suburbs$LGA_NAME)
+
+accident_heatmap <- top_suburb_accidents %>%
+  group_by(LGA_NAME, ACC_TYPE) %>%
+  summarise(Accident_Count = n(), .groups = 'drop')
+
+suburb_order <- top_suburb_accidents %>%
+  count(LGA_NAME, sort = TRUE) %>%
+  pull(LGA_NAME)
+
+accident_heatmap$LGA_NAME <- factor(accident_heatmap$LGA_NAME, levels = suburb_order)
+
+ggplot(accident_heatmap, aes(x = ACC_TYPE, y = LGA_NAME, fill = Accident_Count)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "lightyellow", high = "red") +
+  labs(title = "Heatmap of Accident Types Across Top Suburbs",
+       x = "Accident Type",
+       y = "Suburb",
+       fill = "Accident Count") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+```{r}
+library(lubridate)
+
+full_df <- full_df %>%
+  mutate(Hour = hour(hms(ACC_TIME)))
+
+accidents_time_weekday <- full_df %>%
+  group_by(WEEKDAY, Hour) %>%
+  summarise(Accident_Count = n(), .groups = "drop")
+
+weekday_levels <- c("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+weekday_abbrev <- c("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+accidents_time_weekday$WEEKDAY <- factor(accidents_time_weekday$WEEKDAY, levels = weekday_levels, labels = weekday_abbrev)
+
+#heat map
+ggplot(accidents_time_weekday, aes(x = WEEKDAY, y = Hour, fill = Accident_Count)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "lightyellow", high = "red") +
+  labs(title = "Heatmap of Accidents by Time of Day and Weekday",
+       x = "Day of the Week",
+       y = "Hour of the Day",
+       fill = "Accident Count") +
+  theme_minimal()
+
+#line
+ggplot(full_df, aes(x = Hour)) +
+  geom_line(stat = "count", color = "blue", size = 1) +
+  geom_point(stat = "count", color = "blue", size = 2) +
+  labs(title = "Accident Frequency by Time of Day",
+       x = "Hour of the Day",
+       y = "Number of Accidents") +
+  theme_minimal()
+```
+
+```{r}
+if ("SEVERITY" %in% colnames(full_df)) {
+  full_df$SEVERITY <- as.numeric(full_df$SEVERITY)
+  full_df$SEVERITY <- factor(full_df$SEVERITY, 
+                             levels = c(1, 2, 3, 4), 
+                             labels = c("Fatal", "Serious Injury", "Minor Injury", "Non-Injury"))
+} else {
+  stop("SEVERITY column not found! Check dataset structure.")
+}
+
+full_df$SEX <- as.factor(full_df$SEX)
+full_df$ROAD_GEOMETRY_DESC <- as.factor(full_df$ROAD_GEOMETRY_DESC)
+
+accidents_by_sex <- full_df %>%
+  group_by(SEX, SEVERITY) %>%
+  summarise(Accident_Count = n(), .groups = "drop")
+full_df <- full_df %>%
+  filter(!(SEX %in% c("U", "Unknown")))
+
+#impact of gender on Severity
+ggplot(accidents_by_sex, aes(x = SEX, y = Accident_Count, fill = SEVERITY)) +
+  geom_bar(stat = "identity", position = "stack") +
+  labs(title = "Accident Severity by Sex",
+       x = "Sex",
+       y = "Number of Accidents",
+       fill = "Severity") +
+  theme_minimal()
+
+#impact of speed zone on severity
+filtered_df <- full_df %>%
+  filter(SPEED_ZONE <= 120)
+
+ggplot(filtered_df, aes(x = factor(SPEED_ZONE), fill = SEVERITY)) +
+  geom_bar(position = "stack") +
+  labs(title = "Accident Severity by Speed Zone",
+       x = "Speed Zone (km/h)",
+       y = "Number of Accidents",
+       fill = "Severity") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+#impact of road geometry on severity
+
+filtered_df <- full_df %>%
+  filter(!ROAD_GEOMETRY_DESC %in% c("Unknown", "Dead end", "Private property", "Road closure"))
+
+accidents_by_road <- filtered_df %>%
+  group_by(ROAD_GEOMETRY_DESC, SEVERITY) %>%
+  summarise(Accident_Count = n(), .groups = "drop")
+
+ggplot(accidents_by_road, aes(x = Accident_Count, y = reorder(ROAD_GEOMETRY_DESC, Accident_Count), fill = SEVERITY)) +
+  geom_bar(stat = "identity", position = "stack") +
+  labs(title = "Accident Severity by Road Geometry",
+       x = "Number of Accidents",
+       y = "Road Geometry",
+       fill = "Severity") +
+  theme_minimal()
+
+#severity by time of day
+accidents_by_hour <- full_df %>%
+  group_by(Hour, SEVERITY) %>%
+  summarise(Accident_Count = n(), .groups = "drop")
+
+ggplot(accidents_by_hour, aes(x = Hour, y = Accident_Count, color = SEVERITY, group = SEVERITY)) +
+  geom_line(size = 1.2) +
+  geom_point(size = 2) +
+  labs(title = "Accident Severity Trends by Time of Day",
+       x = "Hour of the Day",
+       y = "Number of Accidents",
+       color = "Severity") +
+  theme_minimal()
+```
